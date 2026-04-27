@@ -195,8 +195,19 @@ worm_func = matlabFunction(worm_expr, 'Vars', [phi_s, theta_s, u_s, t]);
 %% Phase 7: 布尔切削交点求解 (核心循环)
 % -------------------------------------------------------------------------
 % 1. 定义离散 u_s 范围
-us_array = linspace(z_sp - 2, z_sp + 2, 100); 
-phi_s_scan = linspace(phi_s_min, phi_s_max, 100);
+us_array = linspace(z_sp - 1, z_sp + 1, 20); 
+phi_s_scan = linspace(phi_s_min, phi_s_max, 40);
+
+% [保留注释代码]: 求解综合考虑[求解精度]与[求解效率]的u_s、phi_s最佳离散个数====
+% us_counts  = [20 40 60 80 100];
+% phi_counts = [20 40 60 80 100];
+% 
+% [resultTable, reco] = sweepBooleanDiscretization( ...
+%     us_counts, phi_counts, z_sp, 1, phi_s_min, phi_s_max, ...
+%     P0, n_vec, worm_func, options, point.theta_s, 1e-4, 0.01);
+% 
+% disp(resultTable)
+% disp(reco)
 
 % 2. 初始化 fsolve 选项及结果存储变量
 options = optimoptions('fsolve', 'Display', 'none', 'TolFun', 1e-6);
@@ -217,7 +228,7 @@ for i = 1:length(us_array)
         phi_val = phi_s_scan(j);
 
         % 求解非线性方程组: P0 + n * n_vec - worm_func(phi_val, theta_s, us_val, t) = 0
-        % 未知数为 vars = [n, t, theta_s]
+        % 未知数为 vars = [n, t, theta_s] ，分别为法向偏差、砂轮转动时间、插齿刀展角
         fun = @(vars) (P0 + vars(1) * n_vec) - worm_func(phi_val, vars(3), us_val, vars(2));
         init_guess = [0, 0, point.theta_s];
         
@@ -246,10 +257,8 @@ end
 fprintf('布尔切削判断完成。\n');
 
 %% Phase 8: 求交过程与结果动态可视化
-% -------------------------------------------------------------------------
-% =========================================================================
-% [保留注释代码]: 原始的简单静态可视化
-% =========================================================================
+
+% [保留注释代码]: 原始的简单静态可视化========================================
 % figure;
 % hold on;
 % title('法向射线及布尔求交可视化');
@@ -258,29 +267,32 @@ fprintf('布尔切削判断完成。\n');
 % view(3);
 % plot3(P0(1), P0(2), P0(3), 'k.', 'MarkerSize', 20, 'DisplayName', 'P_0 (未修形)');
 % =========================================================================
+enable_phase8 = false; % 是否启用Phase 8:结果可视化
+enable_phase8_dynamic = false; % 是否启用全过程动态动画（逐 u_s 更新）
+if enable_phase8
+    open('面齿轮100_100_Ns22.fig');
+    hold on;
+    title('法向射线及布尔求交过程动态可视化');
+    xlabel('X'); ylabel('Y'); zlabel('Z');
+    grid on; axis equal;
+    view([45, 30]);
+    
+    % 画出原始齿面点 P0 及法向射线
+    plot3(P0(1), P0(2), P0(3), 'k.', 'MarkerSize', 20, 'DisplayName', 'P_0 (未修形)');
+    ray_length = 5; 
+    ray_end = P0 + ray_length * n_vec;
+    ray_start = P0 - ray_length * n_vec;
+    plot3([ray_start(1), ray_end(1)], [ray_start(2), ray_end(2)], [ray_start(3), ray_end(3)], 'k--', 'LineWidth', 1, 'DisplayName', '法向射线');
+    quiver3(P0(1), P0(2), P0(3), n_vec(1)*2, n_vec(2)*2, n_vec(3)*2, 0, 'MaxHeadSize', 0.5, 'LineWidth', 2, 'Color', 'b', 'DisplayName', '法向量 n');
+    
+    % 全过程动态动画（逐 u_s 更新）
+    t_scan = linspace(-0.0001, 0.0003, 20); % 中层离散时间参数 t (phi_s 固定为 0)
+    visualizeBooleanCuttingDynamic(enable_phase8_dynamic, us_array, t_scan, theta_s_min, theta_s_max, ...
+        P0, n_vec, worm_func, best_us, best_intersection_params, ...
+        all_intersections, best_intersection);
+end
 
-open('面齿轮100_100_Ns22.fig');
-hold on;
-title('法向射线及布尔求交过程动态可视化');
-xlabel('X'); ylabel('Y'); zlabel('Z');
-grid on; axis equal;
-view([45, 30]);
-
-% 1. 画出原始齿面点 P0 及法向射线
-plot3(P0(1), P0(2), P0(3), 'k.', 'MarkerSize', 20, 'DisplayName', 'P_0 (未修形)');
-ray_length = 5; 
-ray_end = P0 + ray_length * n_vec;
-ray_start = P0 - ray_length * n_vec;
-plot3([ray_start(1), ray_end(1)], [ray_start(2), ray_end(2)], [ray_start(3), ray_end(3)], 'k--', 'LineWidth', 1, 'DisplayName', '法向射线');
-quiver3(P0(1), P0(2), P0(3), n_vec(1)*2, n_vec(2)*2, n_vec(3)*2, 0, 'MaxHeadSize', 0.5, 'LineWidth', 2, 'Color', 'b', 'DisplayName', '法向量 n');
-
-enable_phase8_dynamic = true; %是否启用全过程动态动画（逐 u_s 更新）
-t_scan = linspace(-0.0001, 0.0003, 20); % 中层离散时间参数 t (phi_s 固定为 0)
-visualizeBooleanCuttingDynamic(enable_phase8_dynamic, us_array, t_scan, theta_s_min, theta_s_max, ...
-    P0, n_vec, worm_func, best_us, best_intersection_params, ...
-    all_intersections, best_intersection);
-
-% 6. 打印结果
+%% Phase 9: 打印结果
 fprintf('目标点 (y=%.2f, z=%.2f) 处的最大法向偏差 n = %.6f\n', y_p, z_p, best_n);
 if ~isempty(best_us)
     fprintf('最大偏差对应参数: u_s=%.6f, phi_s=%.6f, theta_s=%.6f, t=%.6f\n', best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3));
