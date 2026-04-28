@@ -66,24 +66,24 @@ P.kin.Ews = Ews;
 
 P.kin.theta_s0 = pi / (2 * Ns) - tan(alphas) + alphas;
 P.kin.rbs = m * Ns * cos(alphas) / 2;
+P.kin.ras = (Ns + 2 * ha + 2 * c) * m / 2;
 
 % 4. 其他常量
 P.kin.omega_w = 2800;
-ras = (Ns + 2 * ha + 2 * c) * m / 2;
-P.kin.theta_ras = sqrt(ras^2 - P.kin.rbs^2) / P.kin.rbs;
-
+P.kin.theta_ras = sqrt(P.kin.ras^2 - P.kin.rbs^2) / P.kin.rbs;
 
 %% Phase 4: 知识库与修形系数生成 (Knowledge Base Generation)
 % -------------------------------------------------------------------------
 % 1. 预构建/加载 面齿轮KDTree
 mat_path_for_tree = fullfile(base_folder, 'Datas', 'FaceGear_Toothface_points_table.mat');
-P.tree = buildFgYZKDTree(mat_path_for_tree, "T_surface_selected");
+P.tree = buildFgYZKDTree(mat_path_for_tree, "T_points_selected");
 
 % 2. 准备修形系数生成参数
-run_id = 100;
+run_id = 1;
 run_folder_name = sprintf('run_%d', run_id);
 P.save_folder = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning');
 P.PythonData_save_folder = fullfile(P.save_folder, run_folder_name);
+P.NormalDeviation_save_folder = fullfile(P.PythonData_save_folder, 'NormalDeviation');
 P.Coeffs_save_folder = fullfile(P.PythonData_save_folder, 'Coeffs');
 P.Coeffs_BaseFileName = sprintf('Coeffs_run_%d', run_id);
 
@@ -118,85 +118,98 @@ coeff_ranges(:, 4) = [-0.3 * P.process.k_normal_max,  0.3 * P.process.k_normal_m
 P.kb_gen.coeff_ranges = coeff_ranges;
 
 % 5. 调用子函数进行系数生成
-save_coeffs_flag = false; % 是否保存系数到本地文件的逻辑开关
+save_coeffs_flag = true; % 是否保存系数到本地文件的逻辑开关
 [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag);
 
 fprintf('成功生成了 %d 组有效系数，及其对应的符号表达式。\n', size(valid_coeffs, 1));
 fprintf('----------------------------------------------------\n');
 
-%% Phase 5: 目标点未修形齿面坐标求解
+%% Phase 5: 目标网格点生成与未修形齿面坐标预计算
 % -------------------------------------------------------------------------
-% 1. 定义目标网格点
-y_p = -95; 
-z_p = -45;
+% 1. 生成 M 个目标网格点
+y_min = min(T_points_selected.y); y_max = max(T_points_selected.y); delta_y = y_max - y_min;
+z_min = min(T_points_selected.z); z_max = max(T_points_selected.z); 
+d_ratio = 0.05;
+y_1 = y_min + d_ratio * delta_y; y_2 = y_max - d_ratio * delta_y; num_y = 6; % 根据需要修改离散范围和数量
+z_2 = z_max; num_z = 6;
+grid_points = GenerateGridPointsYZ_TLBound(y_1, y_2, num_y, z_2, num_z, T_points_selected, d_ratio);
+M = size(grid_points, 1);
+fprintf('成功生成 %d 个目标网格点。\n', M);
 
-% 2. 求解面齿轮齿面坐标与对应参数
-[point, out] = solveFgPointYZ(P, y_p, z_p);
-P0 = [point.x; point.y; point.z];
-theta_sp = point.theta_s;
-z_sp = point.z_s;
+% [保留注释代码]: 可视化检查生成的 YZ 网格点与 TL 下界 ========================
+% figure; hold on; grid on; axis equal;
+% title('YZ 目标网格点与 TL 边界检查');
+% xlabel('Y'); ylabel('Z');
+% %提取 TL 点画线
+% tl_mask = string(T_points_selected.zone) == "TL";
+% tl_y = T_points_selected.y(tl_mask);
+% tl_z = T_points_selected.z(tl_mask);
+% plot(tl_y, tl_z, 'r-', 'LineWidth', 2, 'DisplayName', 'TL 边界');
+% %画生成的网格点
+% plot(grid_points(:,1), grid_points(:,2), 'bo', 'MarkerFaceColor', 'b', 'DisplayName', '生成的网格点');
+% legend('Location', 'best');
+% =========================================================================
 
-% 3. 预生成并计算该点的单位法向量
+% 2. 预生成面齿轮法向量数值函数
 fprintf('正在生成面齿轮法向量数值函数...\n');
 n_func = calFgNormalVector(P);
-n_vec = n_func(theta_sp, z_sp);
 
-%% Phase 6: 蜗杆砂轮修形轨迹面构建
+% 3. 遍历网格点，预计算未修形齿面坐标与单位法向量
+fprintf('正在预计算所有网格点的未修形齿面数据...\n');
+unmodified_pts = struct('y_p', cell(M,1), 'z_p', cell(M,1), 'P0', cell(M,1), ...
+                        'n_vec', cell(M,1), 'theta_sp', cell(M,1), 'z_sp', cell(M,1));
+
+fail_idx = [];
+fail_y = [];
+fail_z = [];
+fail_distance = [];
+fail_closest_us = [];
+fail_reason = strings(0, 1);
+
+for idx_p = 1:M
+    y_p = grid_points(idx_p, 1);
+    z_p = grid_points(idx_p, 2);
+    
+    [point, out] = solveFgPointYZ(P, y_p, z_p);
+    
+    unmodified_pts(idx_p).y_p = y_p;
+    unmodified_pts(idx_p).z_p = z_p;
+    
+    if isempty(point) || ~isfield(out, 'converged') || ~out.converged
+        fail_idx(end+1, 1) = idx_p; 
+        fail_y(end+1, 1) = y_p; 
+        fail_z(end+1, 1) = z_p; 
+        fail_distance(end+1, 1) = double(out.distance); 
+        fail_closest_us(end+1, 1) = double(out.closest_us); 
+        fail_reason(end+1, 1) = string(out.fail_reason); 
+        
+        unmodified_pts(idx_p).P0 = [NaN; NaN; NaN];
+        unmodified_pts(idx_p).theta_sp = NaN;
+        unmodified_pts(idx_p).z_sp = NaN;
+        unmodified_pts(idx_p).n_vec = [NaN; NaN; NaN];
+    else
+        unmodified_pts(idx_p).P0 = [point.x; point.y; point.z];
+        unmodified_pts(idx_p).theta_sp = point.theta_s;
+        unmodified_pts(idx_p).z_sp = point.z_s;
+        unmodified_pts(idx_p).n_vec = n_func(point.theta_s, point.z_s);
+    end
+end
+
+if ~isempty(fail_idx)
+    fprintf('警告: 未修形点求解失败 %d/%d 个。\n', numel(fail_idx), M);
+    fail_table = table(fail_idx, fail_y, fail_z, fail_distance, fail_closest_us, fail_reason, ...
+        'VariableNames', {'idx_p','y_p','z_p','distance','closest_us','fail_reason'});
+    disp(fail_table);
+end
+fprintf('未修形齿面数据预计算完成。\n');
+
+%% Phase 6 & 7: 修形轨迹面生成与多点多系数布尔切削批量判断
 % -------------------------------------------------------------------------
-fprintf('\n--- 阶段 6 & 7: 修形轨迹面生成与布尔切削判断 ---\n');
+fprintf('\n--- 阶段 6 & 7: 多系数与多点布尔切削批量判断 ---\n');
 
-% 1. 提取特定的修形系数表达式 k_expr
-k_expr = k_exprs{1}; 
-
-% 2. 计算并打印 k_expr 在定义域内的最大修形量
-syms theta_s real
-k_func = matlabFunction(k_expr, 'Vars', theta_s);
-theta_test = linspace(theta_s_min, theta_s_max, 1000);
-max_k = max(k_func(theta_test));
-fprintf('当前 k_expr 在 [%.4f, %.4f] 内的最大修形量为: %.6f\n', theta_s_min, theta_s_max, max_k);
-
-% 3. 生成修形蜗杆轨迹面符号表达式
-fprintf('正在生成修形蜗杆轨迹面符号表达式...\n');
-worm_expr = solveWormPointYZ(P, k_expr);
-
-% 4. 将符号表达式转为极速数值函数
-fprintf('正在转换轨迹面表达式为数值函数...\n');
-syms phi_s u_s t real
-worm_func = matlabFunction(worm_expr, 'Vars', [phi_s, theta_s, u_s, t]);
-
-% [保留注释代码]: 单独可视化检查 worm_expr 空间曲面 (直接使用 fsurf)===========
-% =========================================================================
-% phi_range = [-0.1, 0.1];
-% theta_range = [theta_s_min, theta_s_max];
-% test_us_array = linspace(z_sp - 2, z_sp + 2, 5);
-% 
-% figure; hold on; grid on; axis equal; view([45, 30]);
-% title('符号表达式 worm\_expr 空间面检查 (直接用 fsurf)');
-% xlabel('X'); ylabel('Y'); zlabel('Z');
-% 
-% colors = lines(length(test_us_array));
-% for i = 1:length(test_us_array)
-%     current_us = test_us_array(i);
-%     X_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 1), phi, theta);
-%     Y_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 2), phi, theta);
-%     Z_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 3), phi, theta);
-%     h = fsurf(X_func, Y_func, Z_func, [phi_range(1), phi_range(2), theta_range(1), theta_range(2)]);
-%     set(h, 'EdgeColor', 'none', 'FaceColor', colors(i,:), 'FaceAlpha', 0.6, 'DisplayName', sprintf('u_s=%.2f', current_us));
-% end
-% legend('Location', 'best');
-% drawnow;
-% =========================================================================
-
-% [保留注释代码]: 代入特定点检查坐标是否吻合===================================
-% =========================================================================
-% ppmt = worm_func(-0.012, 0.4772, 97.0161, 0); 
-% =========================================================================
-
-%% Phase 7: 布尔切削交点求解 (核心循环)
-% -------------------------------------------------------------------------
-% 1. 定义离散 u_s 范围
-us_array = linspace(z_sp - 1, z_sp + 1, 20); 
+% 定义离散 phi_s 范围，u_s范围应在每个网格点处单独定义
 phi_s_scan = linspace(phi_s_min, phi_s_max, 40);
+options = optimoptions('fsolve', 'Display', 'none', 'TolFun', 1e-6);
 
 % [保留注释代码]: 求解综合考虑[求解精度]与[求解效率]的u_s、phi_s最佳离散个数====
 % us_counts  = [20 40 60 80 100];
@@ -208,55 +221,185 @@ phi_s_scan = linspace(phi_s_min, phi_s_max, 40);
 % 
 % disp(resultTable)
 % disp(reco)
+% =========================================================================
 
-% 2. 初始化 fsolve 选项及结果存储变量
-options = optimoptions('fsolve', 'Display', 'none', 'TolFun', 1e-6);
-max_abs_n = 0;
-best_n = 0;
-best_intersection = [];
-best_us = []; % 记录算出最大偏差时的 us_val
-best_intersection_params = []; % 记录算出最大偏差时的 [phi_s, theta_s, t]
-all_intersections = [];
+% 确保输出目录存在
+% 说明：
+% - P.PythonData_save_folder: 本次 run 的根输出目录
+% - P.NormalDeviation_save_folder: 保存 n_results_*.txt 与 params_results_*.mat 的目录
+if ~exist(P.PythonData_save_folder, 'dir')
+    mkdir(P.PythonData_save_folder);
+end
+if ~exist(P.NormalDeviation_save_folder, 'dir')
+    mkdir(P.NormalDeviation_save_folder);
+end
 
-fprintf('开始在离散 u_s 下求解法向交点...\n');
-
-% 3. 求交循环：遍历离散 u_s
-for i = 1:length(us_array)
-    us_val = us_array(i);
-
-    for j = 1:length(phi_s_scan)
-        phi_val = phi_s_scan(j);
-
-        % 求解非线性方程组: P0 + n * n_vec - worm_func(phi_val, theta_s, us_val, t) = 0
-        % 未知数为 vars = [n, t, theta_s] ，分别为法向偏差、砂轮转动时间、插齿刀展角
-        fun = @(vars) (P0 + vars(1) * n_vec) - worm_func(phi_val, vars(3), us_val, vars(2));
-        init_guess = [0, 0, point.theta_s];
+% 遍历所有修形系数样本
+total_tic = tic; % 记录所有系数样本的总用时
+for idx_k = 1:length(k_exprs)
+    coeff_tic = tic; % 记录当前系数样本的用时
+    fprintf('正在处理第 %d/%d 个修形系数样本...\n', idx_k, length(k_exprs));
+    k_expr = k_exprs{idx_k}; 
+    
+    % 1. 计算并打印 k_expr 在定义域内的最大修形量
+    syms theta_s real
+    k_func = matlabFunction(k_expr, 'Vars', theta_s);
+    theta_test = linspace(theta_s_min, theta_s_max, 1000);
+    max_k = max(k_func(theta_test));
+    fprintf('  当前 k_expr 最大修形量: %.6f\n', max_k);
+    
+    % 2. 生成当前系数的修形蜗杆轨迹面符号表达式与数值函数
+    fprintf('  正在求解最大法向偏移量...\n');
+    worm_expr = solveWormPointYZ(P, k_expr);
+    syms phi_s u_s t real
+    worm_func = matlabFunction(worm_expr, 'Vars', [phi_s, theta_s, u_s, t]);
+    
+    % [保留注释代码]: 单独可视化检查 worm_expr 空间曲面 (直接使用 fsurf)===========
+    % =========================================================================
+    % phi_range = [-0.1, 0.1];
+    % theta_range = [theta_s_min, theta_s_max];
+    % test_us_array = linspace(-47, -43, 5); % 示例 u_s 范围
+    % 
+    % figure; hold on; grid on; axis equal; view([45, 30]);
+    % title('符号表达式 worm\_expr 空间面检查 (直接用 fsurf)');
+    % xlabel('X'); ylabel('Y'); zlabel('Z');
+    % 
+    % colors = lines(length(test_us_array));
+    % for i = 1:length(test_us_array)
+    %     current_us = test_us_array(i);
+    %     X_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 1), phi, theta);
+    %     Y_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 2), phi, theta);
+    %     Z_func = @(phi, theta) arrayfun(@(p, t) subs_and_eval(worm_func, p, t, current_us, 3), phi, theta);
+    %     h = fsurf(X_func, Y_func, Z_func, [phi_range(1), phi_range(2), theta_range(1), theta_range(2)]);
+    %     set(h, 'EdgeColor', 'none', 'FaceColor', colors(i,:), 'FaceAlpha', 0.6, 'DisplayName', sprintf('u_s=%.2f', current_us));
+    % end
+    % legend('Location', 'best');
+    % drawnow;
+    % =========================================================================
+    
+    % [保留注释代码]: 代入特定点检查坐标是否吻合===================================
+    % =========================================================================
+    % ppmt = worm_func(-0.012, 0.4772, 97.0161, 0); 
+    % =========================================================================
+    
+    % 3. 遍历所有网格点，求解该系数下的最大偏差
+    n_array = zeros(M, 1);
+    params_array = zeros(M, 4); % 记录 [u_s, phi_s, theta_s, t]
+    
+    for idx_p = 1:M
+        % 1） 提取当前网格点的预计算数据
+        y_p = unmodified_pts(idx_p).y_p;
+        z_p = unmodified_pts(idx_p).z_p;
+        P0 = unmodified_pts(idx_p).P0;
+        n_vec = unmodified_pts(idx_p).n_vec;
+        z_sp = unmodified_pts(idx_p).z_sp;
+        theta_init = unmodified_pts(idx_p).theta_sp;
         
-        % fval ：把 sol 代回方程后的残差向量，也就是 fun(sol) 的值。这里是 3 维向量（x/y/z 三个方程的误差）。越接近 [0;0;0] 说明解越好
-        % exitflag ：求解器退出状态标志用来判断这次 fsolve 是否“成功收敛”。通常配合 exitflag > 0 和norm(fval) < 阈值一起做有效解筛选
-        [sol, fval, exitflag] = fsolve(fun, init_guess, options);
-
-        if exitflag > 0 && norm(fval) < 1e-4
-            n_val = sol(1);
-            t_sol = sol(2);
-            theta_sol = sol(3);
-
-            intersection_pt = P0 + n_val * n_vec;
-            all_intersections = [all_intersections, intersection_pt];
-
-            if n_val > max_abs_n
-                max_abs_n = abs(n_val);
-                best_n = n_val;
-                best_intersection = intersection_pt;
-                best_us = us_val;
-                best_intersection_params = [phi_val, theta_sol, t_sol];
+        % 2） 有效性检查：若该点在预计算阶段因超出边界等原因未求出初始解，则跳过
+        if any(isnan(P0)) || any(isnan(n_vec)) || isnan(z_sp) || isnan(theta_init)
+            n_array(idx_p) = NaN;
+            params_array(idx_p, :) = [NaN, NaN, NaN, NaN];
+            continue;
+        end
+        
+        % 3） 确定砂轮轴向位置 u_s 的搜索范围
+        % 根据预计算所得的目标网格点对应砂轮初始轴向位置 z_sp，在其附近 [-1, 1] 范围内均匀离散 20 个点
+        us_array = linspace(z_sp - 1, z_sp + 1, 20); 
+        
+        % 4） 初始化用于记录最大法向偏差及最优参数的变量
+        max_abs_n = 0;
+        best_n = 0;
+        best_us = [];
+        best_intersection_params = [];
+        
+        % 5） 可视化准备：判断是否为最后一个系数样本的最后一个网格点
+        % 仅针对此特定情况，记录所有的交点数据，以便在 Phase 8 进行 3D 动态轨迹可视化
+        is_last_point = (idx_p == M && idx_k == length(k_exprs));
+        if is_last_point
+            all_intersections = [];
+            best_intersection = [];
+        end
+        
+        % 6） 核心双层嵌套循环：在离散的 u_s 和 phi_s 网格中寻找最大法向偏差量
+        for i = 1:length(us_array)
+            us_val = us_array(i);  % 当前外层遍历的砂轮轴向位置 u_s
+            for j = 1:length(phi_s_scan)
+                phi_val = phi_s_scan(j);  % 当前内层遍历的蜗杆旋转角 phi_s
+                
+                % 构造待求解的非线性方程组
+                % 目标函数：网格点沿法向向量延伸 (P0 + n_val * n_vec) 与 蜗杆刀具曲面方程相交
+                % 待求解变量 vars = [n_val (法向偏差量), t (时间变量), theta_s (展角)]
+                fun = @(vars) (P0 + vars(1) * n_vec) - worm_func(phi_val, vars(3), us_val, vars(2));
+                
+                % 设置 fsolve 的初始猜测值：[n_val=0, t=0, theta_s=预计算初始角]
+                init_guess = [0, 0, theta_init];
+                
+                % 调用 fsolve 求解非线性方程组
+                [sol, fval, exitflag] = fsolve(fun, init_guess, options);
+                
+         % 7） 评估求解结果
+         % exitflag > 0 表示算法成功收敛，norm(fval) < 1e-4 表示残差满足高精度要求
+                if exitflag > 0 && norm(fval) < 1e-4
+                    n_val = sol(1);      % 求解所得的法向偏差量
+                    t_sol = sol(2);      % 求解所得的时间离散变量
+                    theta_sol = sol(3);  % 求解所得的砂轮接触角
+                    
+                    % 记录有效交点用于可视化
+                    if is_last_point
+                        intersection_pt = P0 + n_val * n_vec;
+                        all_intersections = [all_intersections, intersection_pt]; 
+                    end
+                    
+          % 8） 更新最大法向偏差量记录
+          % 寻找当前网格点在所有 (u_s, phi_s) 组合下，产生的最大偏差量
+                    if n_val > max_abs_n
+                        max_abs_n = n_val;
+                        best_n = n_val;
+                        best_us = us_val;
+                        best_intersection_params = [phi_val, theta_sol, t_sol];
+                        
+                        % 记录最大偏差对应的交点坐标（用于可视化突出显示）
+                        if is_last_point
+                            best_intersection = P0 + n_val * n_vec;
+                        end
+                    end
+                end
             end
         end
+        
+          % 9） 保存当前网格点的最优结果
+        if isempty(best_us)
+            % 如果遍历完所有 (u_s, phi_s) 都没有找到收敛解，输出警告并将结果记为 NaN
+            fprintf('    警告: 网格点 %d (y=%.2f, z=%.2f) 未找到收敛解。\n', idx_p, y_p, z_p);
+            n_array(idx_p) = NaN;
+            params_array(idx_p, :) = [NaN, NaN, NaN, NaN];
+        else
+            % 记录成功找到的最大法向偏差量，及其对应的 4 个关键参数: [u_s, phi_s, theta_s, t]
+            n_array(idx_p) = round(best_n,3);
+            params_array(idx_p, :) = [best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3)];
+        end
     end
+    
+    % 4. 提取所有的 n 按固定顺序组成列向量，存储为 .txt 文件
+    txt_filename = sprintf('n_results_%d.txt', idx_k);
+    txt_filepath = fullfile(P.NormalDeviation_save_folder, txt_filename);
+    writematrix(n_array, txt_filepath, 'Delimiter', '\t');
+    fprintf('  系数 %d 的法向偏差向量已保存至: %s\n', idx_k, txt_filename);
+    
+    % （可选）保存包含具体参数的 mat 文件供后续分析
+    mat_filename = sprintf('params_results_coeff_%d.mat', idx_k);
+    mat_filepath = fullfile(P.NormalDeviation_save_folder, mat_filename);
+    save(mat_filepath, 'n_array', 'params_array', 'grid_points');
+    
+    % 记录当前系数样本的用时
+    coeff_time = toc(coeff_tic);
+    fprintf('  完成第 %d 个样本处理，用时: %.2f 秒。\n', idx_k, coeff_time);
 end
-fprintf('布尔切削判断完成。\n');
+% 记录所有系数样本的总用时
+total_time = toc(total_tic);
+fprintf('布尔切削批量判断完成，所有样本总计用时: %.2f 秒。\n', total_time);
 
-%% Phase 8: 求交过程与结果动态可视化
+%% Phase 8: 求交过程与结果动态可视化 (默认对最后一个系数的最后一个点生效)
 
 % [保留注释代码]: 原始的简单静态可视化========================================
 % figure;
@@ -293,9 +436,8 @@ if enable_phase8
 end
 
 %% Phase 9: 打印结果
-fprintf('目标点 (y=%.2f, z=%.2f) 处的最大法向偏差 n = %.6f\n', y_p, z_p, best_n);
-if ~isempty(best_us)
-    fprintf('最大偏差对应参数: u_s=%.6f, phi_s=%.6f, theta_s=%.6f, t=%.6f\n', best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3));
-end
-fprintf('=========================================================================\n');
-
+% fprintf('目标点 (y=%.2f, z=%.2f) 处的最大法向偏差 n = %.6f\n', y_p, z_p, best_n);
+% if ~isempty(best_us)
+%     fprintf('最大偏差对应参数: u_s=%.6f, phi_s=%.6f, theta_s=%.6f, t=%.6f\n', best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3));
+% end
+% fprintf('=========================================================================\n');

@@ -21,8 +21,7 @@ function [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_flag)
     % 将实现细节封装在generateKBSamples函数中，主程序只关心输入(P.kb_gen)和输出。
     [cheb_model, valid_coeffs, num_valid_samples] = generateKBSamples(P.kb_gen);
     
-    % 保留小数点后4位数字
-    valid_coeffs = round(valid_coeffs, 4);
+    valid_coeffs = double(valid_coeffs);
 
     % --- 检查生成结果 ---
     if num_valid_samples == 0

@@ -39,6 +39,10 @@ for i = 1:num_coeffs
     max_val = params.coeff_ranges(2, i);
     lhs_coeffs(:, i) = min_val + (max_val - min_val) * unit_hypercube_samples(:, i);
 end
+
+% 将系数按指定精度圆整后再做物理约束筛选，确保输出系数满足约束
+round_decimals = 3;
+lhs_coeffs = round(lhs_coeffs, round_decimals);
 fprintf('LHS采样完成，生成 %d 个候选系数样本。\n', params.num_samples_to_generate);
 
 %% 3. 筛选满足物理约束的有效样本
@@ -61,6 +65,7 @@ end
 toc_filter = toc;
 
 valid_coeffs = lhs_coeffs(valid_indices, :);
+valid_coeffs = unique(valid_coeffs, 'rows', 'stable');
 num_valid_samples = size(valid_coeffs, 1);
 acceptance_rate = (num_valid_samples / params.num_samples_to_generate) * 100;
 
