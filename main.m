@@ -1,5 +1,22 @@
 % =========================================================================
 % 面齿轮与修形蜗杆砂轮空间轨迹布尔切削分析主程序
+% 
+% 功能说明:
+%   本程序用于模拟和分析面齿轮加工过程中的布尔切削轨迹。核心功能包括：
+%   1. 批量生成修形系数，计算对应的最大法向偏差量，构建用于机器学习的样本库。
+%   2. 导入修形后的面齿轮点云数据，提取目标网格点上的法向偏差特征。
+%   3. 根据预测的修形系数，验证并对比解析法与点云特征提取法得到的法向偏差误差。
+%
+% 运行模式 (run_mode):
+%   通过修改顶部的 `run_mode` 变量，可以在三种不同的工作流之间切换：
+%   - 模式 1: 批量数据生成（生成系数 -> 解析求解布尔切削 -> 保存样本）。
+%   - 模式 2: 点云特征提取（导入修形点云 -> 计算网格点法向距离 -> 保存特征）。
+%   - 模式 3: 预测参数验证（输入预测系数 -> 绘制预设接触路径 -> 计算误差对比）。
+%
+% 依赖项:
+%   - ./Functions/ 下的所有自定义计算函数
+%   - ./Datas/ 下的面齿轮网格点云 (FaceGear_Toothface_points_table.mat)
+%   - ./Config/ 下的 JSON 参数配置文件
 % =========================================================================
 % clc; clear; 
 % close all;
@@ -14,6 +31,28 @@ addpath(fullfile(base_folder, 'Config'));
 addpath(fullfile(base_folder, 'Figure'));
 addpath(fullfile(base_folder, 'Object-Oriented'));
 fprintf('环境初始化完成。\n');
+
+% 全局运行模式与路径中控台 (Global Control Panel)
+% =========================================================================
+% run_mode (运行模式选择):
+% 1 = 批量数据生成模式 (跑 Phase 1-9，正常生成系数并批量布尔切削，跳过 Phase 10)
+% 2 = 点云特征提取模式 (跑 Phase 1-5，直接跳到 Phase 10 生成法向偏差 txt，用于给 DFNN 做输入)
+% 3 = 预测参数验证模式 (跑 Phase 1-9，带入 DFNN 预测系数，绘制接触路径，并自动读取基准 txt 进行对比，跳过 Phase 10)
+run_mode = 2; 
+
+% DFNN 预测得到的系数（仅在 run_mode == 3 时生效）
+manual_coeffs = [ 0.008693, 0.000036, 0.006430, -0.001634]; 
+
+% 显式文件路径配置（让你拥有绝对的控制权）
+% 修形齿面点云的完整读取路径（用于模式 2 提取特征，模式 3 仅用于提取动态名称或可忽略）
+mod_fg_filepath = fullfile(base_folder, 'Datas', 'ModifiedFG', 'ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt');
+
+% 预设接触路径的完整读取路径（仅在模式 3 绘制时使用）
+contact_path_filepath = fullfile(base_folder, 'Datas', 'ModifiedFG', 'ContactPath_easeoff_k_-0.58_DeltaRatio_0.6.txt');
+
+% 用于误差对比的基准数据 (dn_array_pt) 的完整读取路径（仅在模式 3 使用）
+ref_filepath = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning', 'dn_array_pt_ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt');
+% =========================================================================
 
 %% Phase 2: 全局参数加载与配置 (Struct P)
 % -------------------------------------------------------------------------
@@ -79,7 +118,7 @@ mat_path_for_tree = fullfile(base_folder, 'Datas', 'FaceGear_Toothface_points_ta
 P.tree = buildFgYZKDTree(mat_path_for_tree, "T_points_selected");
 
 % 2. 准备修形系数生成参数
-run_id = 4; % **************************************
+run_id = 4; % run_id
 run_folder_name = sprintf('run_%d', run_id);
 P.save_folder = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning');
 P.PythonData_save_folder = fullfile(P.save_folder, run_folder_name);
@@ -101,9 +140,9 @@ P.sim.theta_s_star_array = GenerateNonuniformThetaArray(theta_s_min, theta_s_max
                                                         P.sim.m_theta, ratio, plot_flag, P.kin.rbs);
 
 % 4. 修形函数参数设置
-P.process.k_normal_max = 0.05;
-P.kb_gen.chebyshev_order = 3;
-P.kb_gen.num_samples_to_generate = 5000;% **************************************
+P.process.k_normal_max = 0.05;% 修形量上限
+P.kb_gen.chebyshev_order = 3;% 切比雪夫多项式阶数
+P.kb_gen.num_samples_to_generate = 5000;% 样本基数
 P.kb_gen.domain_theta = [theta_s_min, theta_s_max];
 P.kb_gen.k_constraint = [0, P.process.k_normal_max];
 
@@ -125,17 +164,23 @@ P.kb_gen.coeff_ranges = coeff_ranges;
 % 5. 调用子函数进行系数生成
 save_coeffs_flag = false; % 是否保存系数到本地文件的逻辑开关
 
-% --- [新增逻辑]: 选择是批量生成还是手动输入单个系数 ---
-use_manual_coeffs = true; % 是否启用手动输入模式
-if use_manual_coeffs
-    % 在这里输入想跑的那个特定系数
-    manual_coeffs = [ 0.008693, 0.000036, 0.006430, -0.001634]; 
-    [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag, manual_coeffs);
-    save_boolean_results = false; % 手动模式下通常不保存布尔切削的批量结果文件
+% 根据 run_mode 配置 use_manual_coeffs 和 save_boolean_results
+if run_mode == 3
+    use_manual_coeffs = true;
+    save_boolean_results = false;
+elseif run_mode == 1
+    use_manual_coeffs = false;
+    save_boolean_results = true;
 else
-    % 正常的批量生成模式
+    % run_mode == 2 时，跳过 6-9 阶段，这里系数生成随便用手动的以节省时间
+    use_manual_coeffs = true;
+    save_boolean_results = false;
+end
+
+if use_manual_coeffs
+    [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag, manual_coeffs);
+else
     [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag);
-    save_boolean_results = true; % 批量模式下保存结果
 end
 
 fprintf('成功生成了 %d 组有效系数，及其对应的符号表达式。\n', size(valid_coeffs, 1));
@@ -146,8 +191,8 @@ fprintf('----------------------------------------------------\n');
 % 1. 生成 M 个目标网格点
 y_min = min(T_points_selected.y); y_max = max(T_points_selected.y); delta_y = y_max - y_min;
 z_min = min(T_points_selected.z); z_max = max(T_points_selected.z); 
-d_ratio = 0.05;
-y_1 = y_min + d_ratio * delta_y; y_2 = y_max - d_ratio * delta_y; num_y = 6; % 根据需要修改离散范围和数量
+d_ratio = 0.05;% 采样点内缩比例
+y_1 = y_min + d_ratio * delta_y; y_2 = y_max - d_ratio * delta_y; num_y = 6; % 采样点个数设定
 z_2 = z_max; num_z = 6;
 grid_points = GenerateGridPointsYZ_TLBound(y_1, y_2, num_y, z_2, num_z, T_points_selected, d_ratio);
 M = size(grid_points, 1);
@@ -167,16 +212,17 @@ plot(grid_points(:,1), grid_points(:,2), 'bo', 'MarkerFaceColor', 'b', 'DisplayN
 legend('Location', 'best');
 hold on
 
-%将ease-off 的预设接触路径映射到yz网格
-contact_path_file = fullfile(base_folder, 'Datas', 'ModifiedFG', 'ContactPath_easeoff_k_-0.58_DeltaRatio_0.6.txt');
-ContactPath_easeoff = readmatrix(contact_path_file);
-if size(ContactPath_easeoff, 2) >= 3
-    contact_yz = ContactPath_easeoff(:, 2:3);
-else
-    contact_yz = ContactPath_easeoff(:, 1:2);
+%将 ease-off 的预设接触路径映射到yz网格
+if run_mode == 3 && exist(contact_path_filepath, 'file')
+    ContactPath_easeoff = readmatrix(contact_path_filepath);
+    if size(ContactPath_easeoff, 2) >= 3
+        contact_yz = ContactPath_easeoff(:, 2:3);
+    else
+        contact_yz = ContactPath_easeoff(:, 1:2);
+    end
+    plot(contact_yz(:, 1), contact_yz(:, 2), 'g-', 'LineWidth', 2, 'DisplayName', 'ease-off 接触路径');
+    legend('Location', 'best');
 end
-plot(contact_yz(:, 1), contact_yz(:, 2), 'g-', 'LineWidth', 2, 'DisplayName', 'ease-off 接触路径');
-legend('Location', 'best');
 % =========================================================================
 
 
@@ -237,6 +283,7 @@ fprintf('未修形齿面数据预计算完成。\n');
 
 %% Phase 6 & 7: 修形轨迹面生成与多点多系数布尔切削批量判断
 % -------------------------------------------------------------------------
+if run_mode == 1 || run_mode == 3
 fprintf('\n--- 阶段 6 & 7: 多系数与多点布尔切削批量判断 ---\n');
 
 % 定义离散 phi_s 范围，u_s范围应在每个网格点处单独定义
@@ -429,9 +476,8 @@ for idx_k = 1:length(k_exprs)
         disp(n_array');
         
         % 读取基准数据并计算误差
-        ref_file = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning', 'dn_array_pt_ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt');
-        if exist(ref_file, 'file')
-            n_ref = readmatrix(ref_file);
+        if exist(ref_filepath, 'file')
+            n_ref = readmatrix(ref_filepath);
             
             % 过滤掉 NaN 数据（如果两种方法在某些点上没有结果）
             valid_idx = ~isnan(n_array) & ~isnan(n_ref);
@@ -441,17 +487,28 @@ for idx_k = 1:length(k_exprs)
             if isempty(n_calc)
                 fprintf('  警告: 没有共同的有效点用于计算误差。\n');
             else
-                % 计算 MAE 和 MSE
+                % 计算 MAE、MSE 和平均相对误差 (MRE)
                 mae_val = mean(abs(n_calc - n_true));
                 mse_val = mean((n_calc - n_true).^2);
                 
-                fprintf('  与基准数据 (%s) 的误差比较:\n ', 'dn_array_pt_ModifiedFG_ar_1e-3.txt');
+                % 避免除以 0 导致 Inf，剔除基准值为 0 的点来计算相对误差
+                non_zero_idx = abs(n_true) > 1e-10;
+                if any(non_zero_idx)
+                    mre_val = mean(abs((n_calc(non_zero_idx) - n_true(non_zero_idx)) ./ n_true(non_zero_idx))) * 100;
+                else
+                    mre_val = NaN;
+                end
+                
+                % 提取文件名用于打印显示
+                [~, ref_name, ref_ext] = fileparts(ref_filepath);
+                fprintf('  与基准数据 (%s) 的误差比较:\n', [ref_name, ref_ext]);
                 fprintf('    有效对比点数: %d / %d\n', sum(valid_idx), length(n_array));
                 fprintf('    MAE (平均绝对误差): %.6f\n', mae_val);
                 fprintf('    MSE (均方误差)    : %.6f\n', mse_val);
+                % fprintf('    MRE (平均相对误差): %.4f%%\n', mre_val);
             end
         else
-            fprintf('  警告: 未找到基准文件 %s，跳过误差计算。\n', ref_file);
+            fprintf('  警告: 未找到基准文件 %s，跳过误差计算。\n', ref_filepath);
         end
     end
     
@@ -504,11 +561,12 @@ end
 % if ~isempty(best_us)
 %     fprintf('最大偏差对应参数: u_s=%.6f, phi_s=%.6f, theta_s=%.6f, t=%.6f\n', best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3));
 % end
+end % 结束 run_mode == 1 || run_mode == 3 判断
+
 %% Phase 10: 基于修形点云的法向距离计算 (采用较高密度点云数据替代或补充 fsolve 解析求解)
+if run_mode == 2
 % 在此处导入修形面齿轮点云数据
-mod_fg_filename = 'ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt';
-mod_fg_file = fullfile(base_folder, 'Datas', mod_fg_filename);
-mod_pt_cloud = readmatrix(mod_fg_file);
+mod_pt_cloud = readmatrix(mod_fg_filepath);
 mod_pt_cloud = mod_pt_cloud(:, 1:3); % [X, Y, Z]
 % mod_pt_cloud(:, 1) = -mod_pt_cloud(:, 1);
 
@@ -541,7 +599,7 @@ if ~exist(dn_out_folder, 'dir')
 end
 
 % 提取输入文件名（去掉后缀），动态拼接输出文件名
-[~, name_part, ~] = fileparts(mod_fg_filename);
+[~, name_part, ~] = fileparts(mod_fg_filepath);
 dn_out_filename = sprintf('dn_array_pt_%s.txt', name_part);
 dn_out_file = fullfile(dn_out_folder, dn_out_filename);
 
@@ -552,4 +610,6 @@ if fid < 0
 end
 fprintf(fid, '%.3f\n', dn_array_pt_rounded);
 fclose(fid);
+fprintf('点云特征提取完成，法向偏差向量已保存至: %s\n', dn_out_file);
+end % 结束 run_mode == 2 判断
 % =========================================================================
