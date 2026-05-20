@@ -1,7 +1,7 @@
 % =========================================================================
 % 面齿轮与修形蜗杆砂轮空间轨迹布尔切削分析主程序
 % =========================================================================
-clc; clear; 
+% clc; clear; 
 % close all;
 
 
@@ -21,7 +21,7 @@ P = struct();
 
 % 1. 设置求解器选项
 P.solve_opts.tol = 1e-4;% 面齿轮齿面点精确求解容差
-P.solve_opts.MaxIter = 100;% 面齿轮齿面点精确求解最高迭代次数
+P.solve_opts.MaxIter = 200;% 面齿轮齿面点精确求解最高迭代次数
 
 % 2. 加载原始参数配置文件
 config_file = fullfile(base_folder, 'Config', 'Fg.json');
@@ -79,7 +79,7 @@ mat_path_for_tree = fullfile(base_folder, 'Datas', 'FaceGear_Toothface_points_ta
 P.tree = buildFgYZKDTree(mat_path_for_tree, "T_points_selected");
 
 % 2. 准备修形系数生成参数
-run_id = 1;
+run_id = 4; % **************************************
 run_folder_name = sprintf('run_%d', run_id);
 P.save_folder = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning');
 P.PythonData_save_folder = fullfile(P.save_folder, run_folder_name);
@@ -103,7 +103,7 @@ P.sim.theta_s_star_array = GenerateNonuniformThetaArray(theta_s_min, theta_s_max
 % 4. 修形函数参数设置
 P.process.k_normal_max = 0.05;
 P.kb_gen.chebyshev_order = 3;
-P.kb_gen.num_samples_to_generate = 3000;
+P.kb_gen.num_samples_to_generate = 5000;% **************************************
 P.kb_gen.domain_theta = [theta_s_min, theta_s_max];
 P.kb_gen.k_constraint = [0, P.process.k_normal_max];
 
@@ -115,11 +115,28 @@ coeff_ranges(:, 1) = [1/12 * P.process.k_normal_max, 11/12 * P.process.k_normal_
 coeff_ranges(:, 2) = [-0.5 * P.process.k_normal_max,  0.5 * P.process.k_normal_max];
 coeff_ranges(:, 3) = [-0.4 * P.process.k_normal_max,  0.4 * P.process.k_normal_max];
 coeff_ranges(:, 4) = [-0.3 * P.process.k_normal_max,  0.3 * P.process.k_normal_max];
+% coeff_ranges(:, 1) = [1/12 * P.process.k_normal_max, 11/12 * P.process.k_normal_max];
+% coeff_ranges(:, 2) = [-0.8 * P.process.k_normal_max,  0.8 * P.process.k_normal_max];
+% coeff_ranges(:, 3) = [-0.8 * P.process.k_normal_max,  0.8 * P.process.k_normal_max];
+% coeff_ranges(:, 4) = [-0.8 * P.process.k_normal_max,  0.8 * P.process.k_normal_max];
+
 P.kb_gen.coeff_ranges = coeff_ranges;
 
 % 5. 调用子函数进行系数生成
-save_coeffs_flag = true; % 是否保存系数到本地文件的逻辑开关
-[valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag);
+save_coeffs_flag = false; % 是否保存系数到本地文件的逻辑开关
+
+% --- [新增逻辑]: 选择是批量生成还是手动输入单个系数 ---
+use_manual_coeffs = true; % 是否启用手动输入模式
+if use_manual_coeffs
+    % 在这里输入想跑的那个特定系数
+    manual_coeffs = [ 0.008693, 0.000036, 0.006430, -0.001634]; 
+    [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag, manual_coeffs);
+    save_boolean_results = false; % 手动模式下通常不保存布尔切削的批量结果文件
+else
+    % 正常的批量生成模式
+    [valid_coeffs, k_exprs] = CoeffsGeneration(P, save_coeffs_flag);
+    save_boolean_results = true; % 批量模式下保存结果
+end
 
 fprintf('成功生成了 %d 组有效系数，及其对应的符号表达式。\n', size(valid_coeffs, 1));
 fprintf('----------------------------------------------------\n');
@@ -137,18 +154,31 @@ M = size(grid_points, 1);
 fprintf('成功生成 %d 个目标网格点。\n', M);
 
 % [保留注释代码]: 可视化检查生成的 YZ 网格点与 TL 下界 ========================
-% figure; hold on; grid on; axis equal;
-% title('YZ 目标网格点与 TL 边界检查');
-% xlabel('Y'); ylabel('Z');
-% %提取 TL 点画线
-% tl_mask = string(T_points_selected.zone) == "TL";
-% tl_y = T_points_selected.y(tl_mask);
-% tl_z = T_points_selected.z(tl_mask);
-% plot(tl_y, tl_z, 'r-', 'LineWidth', 2, 'DisplayName', 'TL 边界');
-% %画生成的网格点
-% plot(grid_points(:,1), grid_points(:,2), 'bo', 'MarkerFaceColor', 'b', 'DisplayName', '生成的网格点');
-% legend('Location', 'best');
+figure; hold on; grid on; axis equal;
+title('YZ 目标网格点与 TL 边界检查');
+xlabel('Y'); ylabel('Z');
+%提取 TL 点画线
+tl_mask = string(T_points_selected.zone) == "TL";
+tl_y = T_points_selected.y(tl_mask);
+tl_z = T_points_selected.z(tl_mask);
+plot(tl_y, tl_z, 'r-', 'LineWidth', 2, 'DisplayName', 'TL 边界');
+%画生成的网格点
+plot(grid_points(:,1), grid_points(:,2), 'bo', 'MarkerFaceColor', 'b', 'DisplayName', '生成的网格点');
+legend('Location', 'best');
+hold on
+
+%将ease-off 的预设接触路径映射到yz网格
+contact_path_file = fullfile(base_folder, 'Datas', 'ModifiedFG', 'ContactPath_easeoff_k_-0.58_DeltaRatio_0.6.txt');
+ContactPath_easeoff = readmatrix(contact_path_file);
+if size(ContactPath_easeoff, 2) >= 3
+    contact_yz = ContactPath_easeoff(:, 2:3);
+else
+    contact_yz = ContactPath_easeoff(:, 1:2);
+end
+plot(contact_yz(:, 1), contact_yz(:, 2), 'g-', 'LineWidth', 2, 'DisplayName', 'ease-off 接触路径');
+legend('Location', 'best');
 % =========================================================================
+
 
 % 2. 预生成面齿轮法向量数值函数
 fprintf('正在生成面齿轮法向量数值函数...\n');
@@ -200,6 +230,8 @@ if ~isempty(fail_idx)
     fail_table = table(fail_idx, fail_y, fail_z, fail_distance, fail_closest_us, fail_reason, ...
         'VariableNames', {'idx_p','y_p','z_p','distance','closest_us','fail_reason'});
     disp(fail_table);
+else
+    fprintf('未修形点全部求解成功：%d/%d。\n', M, M);
 end
 fprintf('未修形齿面数据预计算完成。\n');
 
@@ -379,17 +411,49 @@ for idx_k = 1:length(k_exprs)
             params_array(idx_p, :) = [best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3)];
         end
     end
-    
+
     % 4. 提取所有的 n 按固定顺序组成列向量，存储为 .txt 文件
-    txt_filename = sprintf('n_results_%d.txt', idx_k);
-    txt_filepath = fullfile(P.NormalDeviation_save_folder, txt_filename);
-    writematrix(n_array, txt_filepath, 'Delimiter', '\t');
-    fprintf('  系数 %d 的法向偏差向量已保存至: %s\n', idx_k, txt_filename);
-    
-    % （可选）保存包含具体参数的 mat 文件供后续分析
-    mat_filename = sprintf('params_results_coeff_%d.mat', idx_k);
-    mat_filepath = fullfile(P.NormalDeviation_save_folder, mat_filename);
-    save(mat_filepath, 'n_array', 'params_array', 'grid_points');
+    if save_boolean_results
+        txt_filename = sprintf('n_results_%d.txt', idx_k);
+        txt_filepath = fullfile(P.NormalDeviation_save_folder, txt_filename);
+        writematrix(n_array, txt_filepath, 'Delimiter', '\t');
+        fprintf('  系数 %d 的法向偏差向量已保存至: %s\n', idx_k, txt_filename);
+        
+        % （可选）保存包含具体参数的 mat 文件供后续分析
+        mat_filename = sprintf('params_results_coeff_%d.mat', idx_k);
+        mat_filepath = fullfile(P.NormalDeviation_save_folder, mat_filename);
+        save(mat_filepath, 'n_array', 'params_array', 'grid_points');
+    else
+        fprintf('  当前为手动系数模式，跳过结果文件的本地保存。\n');
+        disp('计算得到的法向偏差 (n_array):');
+        disp(n_array');
+        
+        % 读取基准数据并计算误差
+        ref_file = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning', 'dn_array_pt_ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt');
+        if exist(ref_file, 'file')
+            n_ref = readmatrix(ref_file);
+            
+            % 过滤掉 NaN 数据（如果两种方法在某些点上没有结果）
+            valid_idx = ~isnan(n_array) & ~isnan(n_ref);
+            n_calc = n_array(valid_idx);
+            n_true = n_ref(valid_idx);
+            
+            if isempty(n_calc)
+                fprintf('  警告: 没有共同的有效点用于计算误差。\n');
+            else
+                % 计算 MAE 和 MSE
+                mae_val = mean(abs(n_calc - n_true));
+                mse_val = mean((n_calc - n_true).^2);
+                
+                fprintf('  与基准数据 (%s) 的误差比较:\n ', 'dn_array_pt_ModifiedFG_ar_1e-3.txt');
+                fprintf('    有效对比点数: %d / %d\n', sum(valid_idx), length(n_array));
+                fprintf('    MAE (平均绝对误差): %.6f\n', mae_val);
+                fprintf('    MSE (均方误差)    : %.6f\n', mse_val);
+            end
+        else
+            fprintf('  警告: 未找到基准文件 %s，跳过误差计算。\n', ref_file);
+        end
+    end
     
     % 记录当前系数样本的用时
     coeff_time = toc(coeff_tic);
@@ -440,4 +504,52 @@ end
 % if ~isempty(best_us)
 %     fprintf('最大偏差对应参数: u_s=%.6f, phi_s=%.6f, theta_s=%.6f, t=%.6f\n', best_us, best_intersection_params(1), best_intersection_params(2), best_intersection_params(3));
 % end
-% fprintf('=========================================================================\n');
+%% Phase 10: 基于修形点云的法向距离计算 (采用较高密度点云数据替代或补充 fsolve 解析求解)
+% 在此处导入修形面齿轮点云数据
+mod_fg_filename = 'ModifiedFG_easeoff_k_-0.58_DeltaRatio_0.6.txt';
+mod_fg_file = fullfile(base_folder, 'Datas', mod_fg_filename);
+mod_pt_cloud = readmatrix(mod_fg_file);
+mod_pt_cloud = mod_pt_cloud(:, 1:3); % [X, Y, Z]
+% mod_pt_cloud(:, 1) = -mod_pt_cloud(:, 1);
+
+options_pt = struct();
+options_pt.K_neighbors = 8; % KNN 的近邻点数
+options_pt.max_iter = 100;
+options_pt.tol = 1e-4;
+options_pt.max_dist = 0.1; % 最大容忍半径，超过此距离认为点云外插无效
+
+% 调用点云求交函数
+[dn_array_pt, quality_flags, intersection_pts] = normalDistanceToPointCloud(unmodified_pts, mod_pt_cloud, options_pt);
+
+% % 验证 intersection_pts 是否“在原修形齿面上”
+% opt_v = struct();
+% opt_v.K_neighbors = 12;
+% opt_v.rms_factor = 3;
+% opt_v.abs_tol = 1e-4;
+% opt_v.max_dist = 0.1;
+% 
+% [pass_mask, r_abs, rms_fit, d_nn] = validateIntersectionPtsOnPointCloud( ...
+%     intersection_pts, mod_pt_cloud, opt_v);
+% 
+% fprintf('交点总数=%d，通过=%d\n', sum(all(~isnan(intersection_pts),2)), nnz(pass_mask));
+
+
+% 输出法向距离.txt文件
+dn_out_folder = fullfile(base_folder, 'Datas', 'PointCloud_Samples_for_MachineLearning');
+if ~exist(dn_out_folder, 'dir')
+    mkdir(dn_out_folder);
+end
+
+% 提取输入文件名（去掉后缀），动态拼接输出文件名
+[~, name_part, ~] = fileparts(mod_fg_filename);
+dn_out_filename = sprintf('dn_array_pt_%s.txt', name_part);
+dn_out_file = fullfile(dn_out_folder, dn_out_filename);
+
+dn_array_pt_rounded = round(dn_array_pt, 3);
+fid = fopen(dn_out_file, 'w');
+if fid < 0
+    error('无法打开输出文件: %s', dn_out_file);
+end
+fprintf(fid, '%.3f\n', dn_array_pt_rounded);
+fclose(fid);
+% =========================================================================
